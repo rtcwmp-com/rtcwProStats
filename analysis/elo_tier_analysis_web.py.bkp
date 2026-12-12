@@ -1,0 +1,166 @@
+import json
+import urllib.request
+import csv
+import time
+from collections import defaultdict
+
+API_BASE = "https://rtcwproapi.donkanator.com"
+REGION = "eu"
+GAME_TYPE = "6"
+MATCH_LIMIT = 40
+ELO_MIN = 1700
+IGNORED_PLAYERS = {"parcher"}
+
+TIERS = [
+    ("Elite", 1900, float("inf")),
+    ("A", 1870, 1899),
+    ("B", 1840, 1869),
+    ("C", 1800, 1839),
+    ("D", ELO_MIN, 1799),
+]
+
+
+def api_get(path):
+    url = f"{API_BASE}{path}"
+    req = urllib.request.Request(url)
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        return json.loads(resp.read().decode())
+
+
+def get_tier(elo):
+    for name, low, high in TIERS:
+        if low <= elo <= high:
+            return name
+    return None
+
+
+def main():
+    print(f"Fetching matches for {REGION} {GAME_TYPE}v{GAME_TYPE}...")
+    matches_data = api_get(f"/matches/type/{REGION}/{GAME_TYPE}")
+
+    match_ids = []
+    seen = set()
+    for m in matches_data:
+        mid = m.get("match_id", "")
+        if mid and mid not in seen:
+            seen.add(mid)
+            match_ids.append(mid)
+    match_ids = match_ids[:MATCH_LIMIT]
+    print(f"Found {len(match_ids)} unique matches")
+
+    print("Fetching ELO leaderboard...")
+    elo_data = api_get(f"/leaders/elo/region/{REGION}/type/{GAME_TYPE}/limit/100")
+    elo_lookup = {}
+    if isinstance(elo_data, list):
+        for entry in elo_data:
+            if isinstance(entry, dict):
+                guid = entry.get("guid", "")
+                elo = int(entry.get("value", entry.get("elo", 0)))
+                alias = entry.get("real_name", entry.get("alias", ""))
+                elo_lookup[guid] = {"elo": elo, "alias": alias}
+    print(f"Leaderboard: {len(elo_lookup)} players")
+
+    players = defaultdict(lambda: {
+        "kills": 0, "deaths": 0,
+        "damage_given": 0, "damage_received": 0,
+        "headshots": 0, "hits": 0, "shots": 0,
+        "games": 0, "alias": "",
+    })
+
+    raw_matches = []
+
+    for i, match_id in enumerate(match_ids):
+        print(f"  [{i+1}/{len(match_ids)}] Fetching stats for match {match_id}...")
+        try:
+            data = api_get(f"/stats/{match_id}")
+        except Exception as e:
+            print(f"    Failed: {e}")
+            continue
+
+        raw_matches.append({"match_id": match_id, "data": data})
+
+        statsall = data.get("statsall", [])
+        wstatsall = data.get("wstatsall", [])
+
+        for player_entry in statsall:
+            for guid, info in player_entry.items():
+                cats = info.get("categories", {})
+                p = players[guid]
+                p["kills"] += int(cats.get("kills", 0))
+                p["deaths"] += int(cats.get("deaths", 0))
+                p["damage_given"] += int(cats.get("damagegiven", 0))
+                p["damage_received"] += int(cats.get("damagereceived", 0))
+                p["hits"] += int(cats.get("hits", 0))
+                p["shots"] += int(cats.get("shots", 0))
+                p["headshots"] += int(cats.get("headshots", 0))
+                p["games"] += 1
+                if info.get("alias"):
+                    p["alias"] = info["alias"]
+
+        time.sleep(0.2)
+
+    for guid, info in elo_lookup.items():
+        if guid in players:
+            if not players[guid].get("alias"):
+                players[guid]["alias"] = info["alias"]
+
+    results = []
+    for guid, p in players.items():
+        alias = p.get("alias", "") or guid[:8]
+        elo = elo_lookup.get(guid, {}).get("elo", 0)
+        if elo < ELO_MIN:
+            continue
+        if alias.lower() in {name.lower() for name in IGNORED_PLAYERS}:
+            continue
+        tier = get_tier(elo)
+        if not tier:
+            continue
+
+        kdr = p["kills"] / p["deaths"] if p["deaths"] > 0 else 0
+        dmg_ratio = p["damage_given"] / p["damage_received"] if p["damage_received"] > 0 else 0
+        hs_ratio = p["headshots"] / p["hits"] if p["hits"] > 0 else 0
+        accuracy = p["hits"] / p["shots"] if p["shots"] > 0 else 0
+
+        results.append({
+            "player": alias,
+            "guid": guid,
+            "elo": elo,
+            "tier": tier,
+            "games": p["games"],
+            "kills": p["kills"],
+            "deaths": p["deaths"],
+            "kdr": round(kdr, 2),
+            "dmg_ratio": round(dmg_ratio, 2),
+            "hs_ratio": round(hs_ratio * 100, 1),
+            "accuracy": round(accuracy * 100, 1),
+        })
+
+    tier_order = {name: i for i, (name, _, _) in enumerate(TIERS)}
+    results.sort(key=lambda x: (tier_order.get(x["tier"], 99), -x["kdr"]))
+
+    print(f"\n{'='*95}")
+    print(f"NA 6v6 ELO Tier Analysis - Last {len(match_ids)} Matches (ELO >= {ELO_MIN})")
+    print(f"{'='*95}")
+    print(f"{'#':<3} {'Player':<20} {'ELO':<6} {'Tier':<7} {'Games':<6} {'KDR':<6} {'Dmg R':<7} {'HS%':<7} {'Acc%':<7}")
+    print("-" * 95)
+
+    current_tier = None
+    for i, r in enumerate(results, 1):
+        if r["tier"] != current_tier:
+            current_tier = r["tier"]
+            print(f"    --- {current_tier} ---")
+        print(f"{i:<3} {r['player']:<20} {r['elo']:<6} {r['tier']:<7} {r['games']:<6} {r['kdr']:<6} {r['dmg_ratio']:<7} {r['hs_ratio']:<7} {r['accuracy']:<7}")
+
+    with open("analysis/elo_tier_results.json", "w") as f:
+        json.dump({"results": results, "raw_match_ids": match_ids}, f, indent=2)
+    print(f"\nResults saved to analysis/elo_tier_results.json")
+
+    with open("analysis/elo_tier_results.csv", "w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=["player", "guid", "elo", "tier", "games", "kills", "deaths", "kdr", "dmg_ratio", "hs_ratio", "accuracy"])
+        writer.writeheader()
+        writer.writerows(results)
+    print(f"Results saved to analysis/elo_tier_results.csv")
+
+
+if __name__ == "__main__":
+    main()
