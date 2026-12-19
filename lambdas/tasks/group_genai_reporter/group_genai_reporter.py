@@ -142,11 +142,15 @@ def digest_group_stats(match_result):
     important_results[valid_teams[1]] = {}
     important_results[valid_teams[0]]["roster"] = []
     important_results[valid_teams[1]]["roster"] = []
+
     important_results["most_headshots"] = 0
     important_results["most_kills"] = 0
+    important_results[valid_teams[0]]["most_kills"] = 0
+    important_results[valid_teams[1]]["most_kills"] = 0
     important_results["obj_captured"] = []
     
     statsall = match_result.get("statsall")
+    elos = match_result.get("elos")
     if statsall is None:
       raise ValueError("Statsall is missing.")
     else:
@@ -154,21 +158,21 @@ def digest_group_stats(match_result):
         for guid, player_stat in stat.items():
           team_key = player_stat.get("team")
           if team_key in valid_teams:
-            important_results[team_key]["roster"].append(player_stat.get("alias", "noname")[0:15])
+            real_name = elos.get(guid,["noname",""])[0][0:15]
+            important_results[team_key]["roster"].append(real_name)
             important_results[team_key]["kills"] = important_results[team_key].get("kills",0) + player_stat["categories"].get("kills",0)
             important_results[team_key]["revives"] = important_results[team_key].get("revives",0) + player_stat["categories"].get("revives",0)
             if player_stat["categories"].get("headshots",0) > important_results["most_headshots"]:
               important_results["most_headshots"] = player_stat["categories"].get("headshots",0)
-              important_results["most_hs_alias"] = player_stat.get("alias", "noname")[0:15]
+              important_results["most_hs_alias"] = real_name
             if player_stat["categories"].get("kills",0) > important_results["most_kills"]:
               important_results["most_kills"] = player_stat["categories"].get("kills",0)
-              important_results["most_kills_guid"] = guid
+              important_results["most_kills_name"] = real_name
+            if player_stat["categories"].get("kills",0) > important_results[team_key]["most_kills"]:
+              important_results[team_key]["most_kills"] = player_stat["categories"].get("kills",0)
+              important_results[team_key]["captain"] = real_name
             if player_stat["categories"].get("obj_captured",0) > 0:
-              important_results["obj_captured"].append(player_stat.get("alias", "noname")[0:15])
-    
-    real_names = {}
-    for guid, param_arr in match_result.get("elos",{}).items():
-      real_names[guid] = param_arr[0]
+              important_results["obj_captured"].append(real_name)
 
     match_summary = match_result.get("match_summary")
     if match_summary is None:
@@ -190,18 +194,30 @@ def digest_group_stats(match_result):
       if match_results is None:
         raise ValueError("Results is missing.")
       else:
+        # for match_id, round_result in match_results.items():
+        #   if round_result.get("winnerAB") is not None:
+        #     if round_result.get("winnerAB") == "Draw":
+        #       if "Draws" in important_results:
+        #         important_results["Draws"].append(round_result.get("map", "nomap"))
+        #       else:
+        #         important_results["Draws"] = [round_result.get("map", "nomap")]
+        #     else:
+        #       if "maps" in important_results[round_result.get("winnerAB")]:
+        #         important_results[round_result.get("winnerAB")]["maps"].append(round_result.get("map", "nomap"))
+        #       else:
+        #         important_results[round_result.get("winnerAB")]["maps"] = [round_result.get("map", "nomap")]
+
+        round_lines = []
         for match_id, round_result in match_results.items():
-          if round_result.get("winnerAB") is not None:
-            if round_result.get("winnerAB") == "Draw":
-              if "Draws" in important_results:
-                important_results["Draws"].append(round_result.get("map", "nomap"))
-              else:
-                important_results["Draws"] = [round_result.get("map", "nomap")]
+          winner = round_result.get("winnerAB")
+          map_name = round_result.get("map", "nomap")
+          if winner is not None:
+            if winner == "Draw":
+              round_lines.append(f"-{map_name} > Draw")
             else:
-              if "maps" in important_results[round_result.get("winnerAB")]:
-                important_results[round_result.get("winnerAB")]["maps"].append(round_result.get("map", "nomap"))
-              else:
-                important_results[round_result.get("winnerAB")]["maps"] = [round_result.get("map", "nomap")]
+              captain = important_results[winner].get("captain", winner)
+              round_lines.append(f"-{map_name} > {captain}")
+        important_results["map_summary"] = "\n".join(round_lines)
     
     awards = match_result.get("awards")
     if awards is not None:
@@ -226,32 +242,34 @@ def digest_group_stats(match_result):
     # make all_maps unique
     all_maps = list(set(all_maps))
 
-    match_info = "**Maps**: " + ", ".join(all_maps) + ". **Rounds**: " + str(important_results["games"]) + "\n"
-    match_info += "**TeamA**: " + " ,".join(important_results["TeamA"]["roster"]) + "\n"
-    match_info += "**TeamB**: " + " ,".join(important_results["TeamB"]["roster"])
+    # match_info = "**Maps**: " + ", ".join(all_maps) + ". **Rounds**: " + str(important_results["games"]) + "\n"
+    match_info = "**Team " + important_results["TeamA"]["captain"] + "**: " + " ,".join(important_results["TeamA"]["roster"]) + "\n"
+    match_info += "**Team " + important_results["TeamB"]["captain"] + "**: " + " ,".join(important_results["TeamB"]["roster"]) + "\n"
+    match_info += "**Maps**:\n"
+    match_info += important_results["map_summary"]
     
     match_results_summary = ""
     i = 1
-    match_results_summary += str(i) + ". Player \"" + real_names.get(important_results['most_kills_guid'], "GuidNotFound") + "\" got the most kills:" + str(important_results['most_kills']) + "\n"
+    match_results_summary += str(i) + ". Player \"" + important_results['most_kills_name'] + "\" got the most kills:" + str(important_results['most_kills']) + "\n"
     i += 1
     if "MegaKill" in important_results:
       match_results_summary += str(i) + ". Players \"" + important_results['MegaKill']['names'] + "\" had a biggest streak of " + str(important_results['MegaKill']['kills']) + " kills in an instant." + "\n"
       i += 1
-    if "maps" in important_results['TeamA']:
-      match_results_summary += str(i) + ". TeamA took rounds on maps: " + ", ".join(important_results['TeamA']['maps']) + "." + "\n"
-      i += 1
-    else:
-      match_results_summary += str(i) + ". TeamB won games on all maps."
-      i += 1
-    if "maps" in important_results['TeamB']:
-      match_results_summary += str(i) + ". TeamB took rounds on maps: " + ", ".join(important_results['TeamB']['maps']) + "." + "\n"
-      i += 1
-    else:
-      match_results_summary += str(i) + ". TeamA won games on all maps."
-      i += 1
-    match_results_summary += str(i) + ". TeamA had " + str(important_results['TeamA']['kills']) + " kills and " + str(important_results['TeamA']['revives']) + " revives." + "\n"
+    # if "maps" in important_results['TeamA']:
+    #   match_results_summary += str(i) + ". Team " + important_results["TeamA"]["captain"] + " took rounds on maps: " + ", ".join(important_results['TeamA']['maps']) + "." + "\n"
+    #   i += 1
+    # else:
+    #   match_results_summary += str(i) + ". Team " + important_results["TeamB"]["captain"] + " won games on all maps."
+    #   i += 1
+    # if "maps" in important_results['TeamB']:
+    #   match_results_summary += str(i) + ". Team " + important_results["TeamB"]["captain"] + " took rounds on maps: " + ", ".join(important_results['TeamB']['maps']) + "." + "\n"
+    #   i += 1
+    # else:
+    #   match_results_summary += str(i) + ". Team " + important_results["TeamA"]["captain"] + " won games on all maps."
+    #   i += 1
+    match_results_summary += str(i) + ". Team " + important_results["TeamA"]["captain"] + " had " + str(important_results['TeamA']['kills']) + " kills and " + str(important_results['TeamA']['revives']) + " revives." + "\n"
     i += 1
-    match_results_summary += str(i) + ". TeamB had " + str(important_results['TeamB']['kills']) + " kills and " + str(important_results['TeamB']['revives']) + " revives." + "\n"
+    match_results_summary += str(i) + ". Team" + important_results["TeamB"]["captain"] + " had " + str(important_results['TeamB']['kills']) + " kills and " + str(important_results['TeamB']['revives']) + " revives." + "\n"
     i += 1
     if "super_feud" in important_results:
       match_results_summary += str(i) + ". The biggest confrontation was between players \"" + important_results["super_feud"][0].split("%")[0] + "\" and \"" + important_results["super_feud"][0].split("%")[1] + "\" with " + str(important_results["super_feud"][1]) + " kills between them." + "\n"
